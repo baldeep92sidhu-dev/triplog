@@ -29,15 +29,8 @@ const STATUS_COLORS = { Scheduled: '#7C3AED', 'In Progress': '#F59E0B', Complete
 const US_STATES = ['AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA', 'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD', 'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ', 'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC', 'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY', 'DC'];
 const CA_PROVINCES = ['AB', 'BC', 'MB', 'NB', 'NL', 'NS', 'NT', 'NU', 'ON', 'PE', 'QC', 'SK', 'YT'];
 const TOLLS = [
-    { name: 'Peace Bridge (NY-ON)', state: 'NY', country: 'USA', border: 'Canada' },
-    { name: 'Rainbow Bridge (NY-ON)', state: 'NY', country: 'USA', border: 'Canada' },
-    { name: 'Lewiston-Queenston Bridge (NY-ON)', state: 'NY', country: 'USA', border: 'Canada' },
-    { name: 'Thousand Islands Bridge (NY-ON)', state: 'NY', country: 'USA', border: 'Canada' },
-    { name: 'Ambassador Bridge (MI-ON)', state: 'MI', country: 'USA', border: 'Canada' },
-    { name: 'Bluewater Bridge (MI-ON)', state: 'MI', country: 'USA', border: 'Canada' },
     { name: 'Golden Gate Bridge (CA)', state: 'CA', country: 'USA' },
     { name: 'George Washington Bridge (NY)', state: 'NY', country: 'USA' },
-    { name: 'Gordie Howe Bridge (MI-ON)', state: 'MI', country: 'USA', border: 'Canada' },
     { name: 'Lincoln Tunnel (NY)', state: 'NY', country: 'USA' },
     { name: 'Holland Tunnel (NY)', state: 'NY', country: 'USA' },
     { name: 'Verrazano-Narrows Bridge (NY)', state: 'NY', country: 'USA' },
@@ -46,7 +39,12 @@ const TOLLS = [
     { name: 'Indiana Toll Road (IN)', state: 'IN', country: 'USA' },
     { name: 'Illinois Tollway (IL)', state: 'IL', country: 'USA' },
     { name: 'Ohio Turnpike (OH)', state: 'OH', country: 'USA' },
-   
+    { name: 'Peace Bridge (NY-ON)', state: 'NY', country: 'USA', border: 'Canada' },
+    { name: 'Rainbow Bridge (NY-ON)', state: 'NY', country: 'USA', border: 'Canada' },
+    { name: 'Lewiston-Queenston Bridge (NY-ON)', state: 'NY', country: 'USA', border: 'Canada' },
+    { name: 'Thousand Islands Bridge (NY-ON)', state: 'NY', country: 'USA', border: 'Canada' },
+    { name: 'Ambassador Bridge (MI-ON)', state: 'MI', country: 'USA', border: 'Canada' },
+    { name: 'Bluewater Bridge (MI-ON)', state: 'MI', country: 'USA', border: 'Canada' },
     { name: 'Trans-Canada Highway (401)', province: 'ON', country: 'Canada' },
     { name: 'Deerfoot Trail', province: 'AB', country: 'Canada' },
     { name: 'Confederation Bridge (PE)', province: 'PE', country: 'Canada' },
@@ -2625,6 +2623,22 @@ function Dashboard({ trips, expenses, navigate }) {
     const loadedMilesRaw = useMemo(() => completedTrips.reduce((s, t) => s + (parseFloat(t.distance) || 0), 0), [completedTrips]);
     // Deadhead miles = the optional repositioning leg attached to each trip
     const deadheadMilesRaw = useMemo(() => completedTrips.reduce((s, t) => s + (parseFloat(t.deadhead_distance) || 0) + (parseFloat(t.deadhead2_distance) || 0), 0), [completedTrips]);
+
+    // Per-trip expense totals — highest/lowest cost trips at a glance
+    const tripExpenseRanking = useMemo(() => {
+        const byTrip = {};
+        expenses.forEach(e => {
+            if (!e.trip_id) return;
+            byTrip[e.trip_id] = (byTrip[e.trip_id] || 0) + (parseFloat(e.amount) || 0);
+        });
+        const rows = Object.keys(byTrip).map(tid => {
+            const trip = trips.find(t => String(t.id) === String(tid));
+            if (!trip) return null;
+            return { trip, total: byTrip[tid] };
+        }).filter(Boolean);
+        rows.sort((a, b) => b.total - a.total);
+        return rows;
+    }, [expenses, trips]);
     const tMiRaw = loadedMilesRaw + deadheadMilesRaw; // total miles driven, loaded + deadhead combined
     const tMi = useKm ? (tMiRaw * 1.60934) : tMiRaw;
     const tRev = useMemo(() => completedTrips.reduce((s, t) => s + calcTripRevenue(t), 0), [completedTrips]);
@@ -2791,6 +2805,40 @@ function Dashboard({ trips, expenses, navigate }) {
                 </div>
             )}
 
+            {/* ── Trip Expense Ranking — which trips cost the most / least ── */}
+            {tripExpenseRanking.length > 0 && (
+                <div style={{ margin: '4px 16px 8px' }}>
+                    <div style={{ padding: '4px 0 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <span style={{ fontSize: 11, fontWeight: 800, color: '#DC2626', textTransform: 'uppercase', letterSpacing: .8 }}>🧾 Trip Expense Ranking</span>
+                    </div>
+                    <div style={{ background: T.card, borderRadius: 16, padding: '6px 0', boxShadow: '0 2px 8px rgba(0,0,0,.06)', overflow: 'hidden' }}>
+                        {tripExpenseRanking.slice(0, 5).map((row, i) => {
+                            const maxTotal = tripExpenseRanking[0].total || 1;
+                            const pct = Math.max(6, (row.total / maxTotal) * 100);
+                            const isHighest = i === 0;
+                            const isLowest = i === tripExpenseRanking.length - 1 && tripExpenseRanking.length > 1;
+                            return (
+                                <div key={row.trip.id} onClick={() => navigate('TripDetail', { tripId: row.trip.id })}
+                                    style={{ padding: '10px 16px', cursor: 'pointer', borderBottom: i < Math.min(4, tripExpenseRanking.length - 1) ? `1px solid ${T.border}` : 'none' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: T.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, marginRight: 8 }}>
+                                            {isHighest && '🔴 '}{isLowest && '🟢 '}{row.trip.trip_number ? `#${row.trip.trip_number} — ` : ''}{row.trip.origin || '?'} → {row.trip.destination || '?'}
+                                        </div>
+                                        <div style={{ fontSize: 14, fontWeight: 800, color: isHighest ? '#DC2626' : T.text, whiteSpace: 'nowrap' }}>${row.total.toFixed(0)}</div>
+                                    </div>
+                                    <div style={{ height: 6, borderRadius: 3, background: T.border, overflow: 'hidden' }}>
+                                        <div style={{ width: `${pct}%`, height: '100%', background: isHighest ? '#DC2626' : isLowest ? '#059669' : '#F59E0B' }} />
+                                    </div>
+                                </div>
+                            );
+                        })}
+                        {tripExpenseRanking.length > 5 && (
+                            <div style={{ padding: '8px 16px 4px', fontSize: 11, color: T.textSec, textAlign: 'center' }}>+{tripExpenseRanking.length - 5} more trips with expenses</div>
+                        )}
+                    </div>
+                </div>
+            )}
+
             {/* Recent Trips */}
             <div style={{ padding: '12px 20px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div style={{ fontSize: 18, fontWeight: 700, color: T.text }}>Recent Trips</div>
@@ -2950,7 +2998,7 @@ function Trips({ trips, setTrips, navigate, vehicles, initialFilter, onSaveTrip 
                                 </div>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 14px 10px', borderTop: `1px solid ${T.border}` }}>
                                     {/* ── Status dropdown ── */}
-                                    <div style={{ position: 'relative' }}>
+                                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8 }}>
                                         <select
                                             value={trip.status || 'In Progress'}
                                             onChange={e => { e.stopPropagation(); changeStatus(trip.id, e.target.value); }}
@@ -2958,6 +3006,12 @@ function Trips({ trips, setTrips, navigate, vehicles, initialFilter, onSaveTrip 
                                             style={{ border: `1px solid ${STATUS_COLORS[trip.status] || T.border}`, borderRadius: 7, padding: '5px 24px 5px 8px', fontSize: 12, fontWeight: 700, color: STATUS_COLORS[trip.status] || T.text, background: T.card, cursor: 'pointer', outline: 'none', appearance: 'none', WebkitAppearance: 'none', backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%2364748B' d='M5 6L0 0h10z'/%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 7px center', fontFamily: 'inherit' }}>
                                             {TRIP_STATUSES.map(st => <option key={st} value={st}>{st}</option>)}
                                         </select>
+                                        {trip.status === 'In Progress' && (
+                                            <button onClick={e => { e.stopPropagation(); changeStatus(trip.id, 'Completed'); }}
+                                                style={{ background: '#2563EB', color: '#fff', border: 'none', borderRadius: 7, padding: '6px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
+                                                ✅ Mark Delivered
+                                            </button>
+                                        )}
                                     </div>
                                     {/* ── Edit / Delete ── */}
                                     <div style={{ display: 'flex', gap: 16 }}>
@@ -3096,195 +3150,200 @@ function TripDetail({ tripId, trips, expenses, setExpenses, pods, setPods, goBac
                 </div>
             </div>
 
-            {/* ── Shipper / Receiver info ── */}
-            {(d.shipper_name || d.shipper_address || d.receiver_name || d.receiver_address) && (
+            {/* ── Scrollable body: summary, tabs, expenses/PODs list — this is the fix so lists longer than a screenful can scroll ── */}
+            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+
+                {/* ── Shipper / Receiver info ── */}
+                {(d.shipper_name || d.shipper_address || d.receiver_name || d.receiver_address) && (
+                    <div style={{ display: 'flex', margin: '12px 16px 0', gap: 8 }}>
+                        {(d.shipper_name || d.shipper_address) && (
+                            <div style={{ flex: 1, background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 12, padding: '10px 12px' }}>
+                                <div style={{ fontSize: 10, fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>📤 Shipper</div>
+                                {d.shipper_name && <div style={{ fontSize: 13, fontWeight: 700, color: '#1E293B' }}>{d.shipper_name}</div>}
+                                {d.shipper_address && <div style={{ fontSize: 11, color: '#1E40AF', marginTop: 2 }}>📍 {d.shipper_address}</div>}
+                            </div>
+                        )}
+                        {(d.receiver_name || d.receiver_address) && (
+                            <div style={{ flex: 1, background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 12, padding: '10px 12px' }}>
+                                <div style={{ fontSize: 10, fontWeight: 800, color: '#DC2626', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>📥 Receiver</div>
+                                {d.receiver_name && <div style={{ fontSize: 13, fontWeight: 700, color: '#1E293B' }}>{d.receiver_name}</div>}
+                                {d.receiver_address && <div style={{ fontSize: 11, color: '#DC2626', marginTop: 2 }}>📍 {d.receiver_address}</div>}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* ── Deadhead leg info (before pickup) ── */}
+                {d.deadhead_from && d.deadhead_distance > 0 && (
+                    <div style={{ margin: '8px 16px 0', background: '#FFF7ED', border: '1px solid #FDBA74', borderRadius: 12, padding: '10px 12px' }}>
+                        <div style={{ fontSize: 10, fontWeight: 800, color: '#C2410C', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>💨 Deadhead Leg (before pickup)</div>
+                        {d.deadhead_name && <div style={{ fontSize: 13, fontWeight: 700, color: '#1E293B' }}>{d.deadhead_name}</div>}
+                        {d.deadhead_address && <div style={{ fontSize: 12, color: '#C2410C', marginTop: 1 }}>📍 {d.deadhead_address}</div>}
+                        <div style={{ fontSize: 13, color: '#1E293B', marginTop: 4 }}>{d.deadhead_from} → {d.origin}</div>
+                        <div style={{ fontSize: 12, color: '#9A3412', marginTop: 2 }}>{parseFloat(d.deadhead_distance).toFixed(1)} empty miles · no revenue</div>
+                    </div>
+                )}
+                {/* ── Deadhead leg info (after delivery) ── */}
+                {d.deadhead2_to && d.deadhead2_distance > 0 && (
+                    <div style={{ margin: '8px 16px 0', background: '#FFF7ED', border: '1px solid #FDBA74', borderRadius: 12, padding: '10px 12px' }}>
+                        <div style={{ fontSize: 10, fontWeight: 800, color: '#C2410C', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>💨 Deadhead Leg (after delivery)</div>
+                        {d.deadhead2_name && <div style={{ fontSize: 13, fontWeight: 700, color: '#1E293B' }}>{d.deadhead2_name}</div>}
+                        {d.deadhead2_address && <div style={{ fontSize: 12, color: '#C2410C', marginTop: 1 }}>📍 {d.deadhead2_address}</div>}
+                        <div style={{ fontSize: 13, color: '#1E293B', marginTop: 4 }}>{d.destination} → {d.deadhead2_to}</div>
+                        <div style={{ fontSize: 12, color: '#9A3412', marginTop: 2 }}>{parseFloat(d.deadhead2_distance).toFixed(1)} empty miles · no revenue</div>
+                    </div>
+                )}
+                {/* ── Summary bar ── */}
                 <div style={{ display: 'flex', margin: '12px 16px 0', gap: 8 }}>
-                    {(d.shipper_name || d.shipper_address) && (
-                        <div style={{ flex: 1, background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 12, padding: '10px 12px' }}>
-                            <div style={{ fontSize: 10, fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>📤 Shipper</div>
-                            {d.shipper_name && <div style={{ fontSize: 13, fontWeight: 700, color: '#1E293B' }}>{d.shipper_name}</div>}
-                            {d.shipper_address && <div style={{ fontSize: 11, color: '#1E40AF', marginTop: 2 }}>📍 {d.shipper_address}</div>}
-                        </div>
-                    )}
-                    {(d.receiver_name || d.receiver_address) && (
-                        <div style={{ flex: 1, background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 12, padding: '10px 12px' }}>
-                            <div style={{ fontSize: 10, fontWeight: 800, color: '#DC2626', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>📥 Receiver</div>
-                            {d.receiver_name && <div style={{ fontSize: 13, fontWeight: 700, color: '#1E293B' }}>{d.receiver_name}</div>}
-                            {d.receiver_address && <div style={{ fontSize: 11, color: '#DC2626', marginTop: 2 }}>📍 {d.receiver_address}</div>}
-                        </div>
-                    )}
+                    <div style={{ flex: 1, background: '#EFF6FF', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: T.primary }}>{tExp.length}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>Expenses</div></div>
+                    <div style={{ flex: 1, background: '#FEF2F2', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: '#DC2626' }}>${total.toFixed(0)}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>Trip Cost</div></div>
+                    <div style={{ flex: 1, background: '#F0FDF4', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: '#059669' }}>{tPods.length}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>PODs</div></div>
                 </div>
-            )}
 
-            {/* ── Deadhead leg info (before pickup) ── */}
-            {d.deadhead_from && d.deadhead_distance > 0 && (
-                <div style={{ margin: '8px 16px 0', background: '#FFF7ED', border: '1px solid #FDBA74', borderRadius: 12, padding: '10px 12px' }}>
-                    <div style={{ fontSize: 10, fontWeight: 800, color: '#C2410C', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>💨 Deadhead Leg (before pickup)</div>
-                    {d.deadhead_name && <div style={{ fontSize: 13, fontWeight: 700, color: '#1E293B' }}>{d.deadhead_name}</div>}
-                    {d.deadhead_address && <div style={{ fontSize: 12, color: '#C2410C', marginTop: 1 }}>📍 {d.deadhead_address}</div>}
-                    <div style={{ fontSize: 13, color: '#1E293B', marginTop: 4 }}>{d.deadhead_from} → {d.origin}</div>
-                    <div style={{ fontSize: 12, color: '#9A3412', marginTop: 2 }}>{parseFloat(d.deadhead_distance).toFixed(1)} empty miles · no revenue</div>
-                </div>
-            )}
-            {/* ── Deadhead leg info (after delivery) ── */}
-            {d.deadhead2_to && d.deadhead2_distance > 0 && (
-                <div style={{ margin: '8px 16px 0', background: '#FFF7ED', border: '1px solid #FDBA74', borderRadius: 12, padding: '10px 12px' }}>
-                    <div style={{ fontSize: 10, fontWeight: 800, color: '#C2410C', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>💨 Deadhead Leg (after delivery)</div>
-                    {d.deadhead2_name && <div style={{ fontSize: 13, fontWeight: 700, color: '#1E293B' }}>{d.deadhead2_name}</div>}
-                    {d.deadhead2_address && <div style={{ fontSize: 12, color: '#C2410C', marginTop: 1 }}>📍 {d.deadhead2_address}</div>}
-                    <div style={{ fontSize: 13, color: '#1E293B', marginTop: 4 }}>{d.destination} → {d.deadhead2_to}</div>
-                    <div style={{ fontSize: 12, color: '#9A3412', marginTop: 2 }}>{parseFloat(d.deadhead2_distance).toFixed(1)} empty miles · no revenue</div>
-                </div>
-            )}
-            {/* ── Summary bar ── */}
-            <div style={{ display: 'flex', margin: '12px 16px 0', gap: 8 }}>
-                <div style={{ flex: 1, background: '#EFF6FF', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: T.primary }}>{tExp.length}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>Expenses</div></div>
-                <div style={{ flex: 1, background: '#FEF2F2', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: '#DC2626' }}>${total.toFixed(0)}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>Trip Cost</div></div>
-                <div style={{ flex: 1, background: '#F0FDF4', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: '#059669' }}>{tPods.length}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>PODs</div></div>
-            </div>
-
-            {/* ── Tab switcher ── */}
-            <div style={{ display: 'flex', margin: '12px 16px 0', background: T.card, borderRadius: 12, padding: 4, gap: 4, border: `1px solid ${T.border}` }}>
-                {[['expenses', '🧾 Expenses'], ['pods', '📄 PODs']].map(([k, l]) => (
-                    <button key={k} onClick={() => setActiveTab(k)} style={{ flex: 1, padding: '9px 0', borderRadius: 9, border: 'none', background: activeTab === k ? T.primary : 'transparent', color: activeTab === k ? '#fff' : T.textSec, fontWeight: 700, fontSize: 13, cursor: 'pointer', transition: 'all .15s' }}>
-                        {l}{k === 'pods' && tPods.length > 0 ? ` (${tPods.length})` : ''}
-                    </button>
-                ))}
-            </div>
-
-            {/* ══════════ EXPENSES TAB ══════════ */}
-            {activeTab === 'expenses' && (<>
-                <div style={{ margin: '10px 16px 8px', background: '#FEF3C7', borderRadius: 12, padding: 12 }}>
-                    {fuelEconomy ? (
-                        <>
-                            <div style={{ fontSize: 11, fontWeight: 700, color: '#92400E', textTransform: 'uppercase', letterSpacing: .8, marginBottom: 8 }}>⛽ Fuel Economy</div>
-                            <div style={{ display: 'flex', gap: 6 }}>
-                                <div style={{ flex: 1, background: 'rgba(255,255,255,.6)', borderRadius: 8, padding: '8px 10px', textAlign: 'center' }}><div style={{ fontSize: 18, fontWeight: 800, color: '#D97706' }}>{fuelEconomy.mpg}</div><div style={{ fontSize: 10, color: '#92400E', fontWeight: 600, marginTop: 1 }}>MPG</div></div>
-                                <div style={{ flex: 1, background: 'rgba(255,255,255,.6)', borderRadius: 8, padding: '8px 10px', textAlign: 'center' }}><div style={{ fontSize: 18, fontWeight: 800, color: '#D97706' }}>{fuelEconomy.l100}</div><div style={{ fontSize: 10, color: '#92400E', fontWeight: 600, marginTop: 1 }}>L/100km</div></div>
-                                <div style={{ flex: 1, background: 'rgba(255,255,255,.6)', borderRadius: 8, padding: '8px 10px', textAlign: 'center' }}><div style={{ fontSize: 18, fontWeight: 800, color: '#D97706' }}>{fuelEconomy.kpl}</div><div style={{ fontSize: 10, color: '#92400E', fontWeight: 600, marginTop: 1 }}>km/L</div></div>
-                            </div>
-                            <div style={{ marginTop: 6, fontSize: 10, color: '#92400E', textAlign: 'center' }}>{fuelEconomy.totalLiters} L ({fuelEconomy.totalGallons} gal) over {d.distance} mi</div>
-                        </>
-                    ) : (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                            <span style={{ fontSize: 20 }}>⛽</span>
-                            <div><div style={{ fontSize: 12, fontWeight: 700, color: '#D97706' }}>Fuel Economy</div><div style={{ fontSize: 11, color: '#92400E' }}>Add a Fuel expense with quantity to calculate</div></div>
-                        </div>
-                    )}
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 16px 8px' }}>
-                    <div style={{ fontSize: 16, fontWeight: 700, color: T.text }}>Expenses</div>
-                    <button onClick={() => { setEditE(null); setShow(true); }} style={{ display: 'flex', alignItems: 'center', gap: 4, background: T.primary, color: '#fff', border: 'none', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>+ Add</button>
-                </div>
-                <div style={{ flex: 1, overflowY: 'auto', padding: '0 16px 24px' }}>
-                    {tExp.length === 0 ? (<div style={{ textAlign: 'center', padding: 32, color: T.textSec }}><div style={{ fontSize: 40 }}>🧾</div><div style={{ fontSize: 15, marginTop: 12 }}>No expenses recorded yet</div></div>) : tExp.map(exp => {
-                        const col = EXPENSE_COLORS[exp.expense_type] || '#6B7280';
-                        return (
-                            <div key={exp.id} style={{ background: T.card, borderRadius: 12, marginBottom: 10, overflow: 'hidden', boxShadow: '0 1px 4px rgba(0,0,0,.05)' }}>
-                                {confirmExpId === exp.id ? (
-                                    <div style={{ background: '#FEF2F2', padding: '12px 14px' }}>
-                                        <div style={{ fontSize: 13, fontWeight: 600, color: '#DC2626', marginBottom: 8 }}>🗑️ Delete this expense?</div>
-                                        <div style={{ display: 'flex', gap: 8 }}><button onClick={() => delE(exp.id)} style={{ flex: 1, background: '#DC2626', color: '#fff', border: 'none', borderRadius: 7, padding: '8px 0', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>Yes, Delete</button><button onClick={() => setConfirmExpId(null)} style={{ flex: 1, background: T.border, color: T.text, border: 'none', borderRadius: 7, padding: '8px 0', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>Cancel</button></div>
-                                    </div>
-                                ) : (
-                                    <div style={{ display: 'flex', alignItems: 'center', padding: 14 }}>
-                                        <div style={{ width: 42, height: 42, borderRadius: 21, background: col + '22', display: 'flex', alignItems: 'center', justifyContent: 'center', marginRight: 12, fontSize: 20, flexShrink: 0 }}>{EXPENSE_ICONS[exp.expense_type] || '🧾'}</div>
-                                        <div style={{ flex: 1, minWidth: 0 }}>
-                                            <div style={{ fontSize: 14, fontWeight: 600, color: T.text }}>{exp.expense_type || 'Other'}</div>
-                                            {exp.description ? <div style={{ fontSize: 12, color: T.textSec, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{exp.description}</div> : null}
-                                            <div style={{ display: 'flex', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
-                                                <span style={{ fontSize: 11, color: T.textSec }}>{exp.expense_date || 'No date'}</span>
-                                                {exp.quantity ? <span style={{ fontSize: 11, color: T.textSec }}>| {exp.quantity} {exp.unit_type || 'gal'}</span> : null}
-                                                {exp.pump_city ? <span style={{ fontSize: 11, color: T.textSec }}>| {exp.pump_city}</span> : null}
-                                                {exp.toll_name ? <span style={{ fontSize: 11, color: T.textSec }}>| {exp.toll_name}</span> : null}
-                                            </div>
-                                        </div>
-                                        <div style={{ fontSize: 16, fontWeight: 700, color: col, marginRight: 8 }}>${(parseFloat(exp.amount) || 0).toFixed(2)}</div>
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                                            <button onClick={() => { setEditE(exp); setShow(true); }} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 4, color: T.accent }}>✏️</button>
-                                            <button onClick={() => setConfirmExpId(exp.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 4, color: '#EF4444' }}>🗑️</button>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        );
-                    })}
-                </div>
-                <AddExpenseModal visible={show} onClose={() => { setShow(false); setEditE(null); }} onSave={saveE} tripId={tripId} editExpense={editE} T={T} />
-            </>)}
-
-            {/* ══════════ PODs TAB ══════════ */}
-            {activeTab === 'pods' && (<>
-                {/* Hidden file input — accept images, allow camera on mobile */}
-                <input ref={fileRef} type="file" accept="image/*" capture="environment"
-                    style={{ display: 'none' }} onChange={handleFileChange} />
-
-                {/* ── Label + preview before saving ── */}
-                {showLabelInput && pendingFile && (
-                    <div style={{ margin: '12px 16px', background: T.card, borderRadius: 16, padding: 16, boxShadow: '0 2px 8px rgba(0,0,0,.1)', border: `2px solid ${T.primary}` }}>
-                        <div style={{ fontSize: 13, fontWeight: 700, color: T.primary, marginBottom: 10 }}>📄 New POD — Add Label</div>
-                        <img src={pendingFile.data} alt="preview" style={{ width: '100%', maxHeight: 180, objectFit: 'cover', borderRadius: 10, marginBottom: 10 }} />
-                        <input value={podLabel} onChange={e => setPodLabel(e.target.value)}
-                            placeholder="Label (e.g. Delivery Receipt, Bill of Lading…)"
-                            style={{ border: `1px solid ${T.border}`, borderRadius: 8, padding: '10px 12px', fontSize: 14, color: T.text, background: T.bg, width: '100%', boxSizing: 'border-box', outline: 'none', marginBottom: 10 }} />
-                        <div style={{ display: 'flex', gap: 8 }}>
-                            <button onClick={savePod} style={{ flex: 1, background: T.primary, color: '#fff', border: 'none', borderRadius: 10, padding: '11px 0', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>💾 Save POD</button>
-                            <button onClick={cancelPod} style={{ flex: 1, background: T.border, color: T.text, border: 'none', borderRadius: 10, padding: '11px 0', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
-                        </div>
-                    </div>
-                )}
-
-                {/* ── Upload button ── */}
-                {!showLabelInput && (
-                    <div style={{ padding: '12px 16px 8px', display: 'flex', gap: 8 }}>
-                        <button onClick={() => fileRef.current?.click()}
-                            style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, background: T.primary, color: '#fff', border: 'none', borderRadius: 12, padding: '12px 0', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>
-                            {uploading ? '⏳ Loading…' : '📷 Add POD'}
+                {/* ── Tab switcher ── */}
+                <div style={{ display: 'flex', margin: '12px 16px 0', background: T.card, borderRadius: 12, padding: 4, gap: 4, border: `1px solid ${T.border}` }}>
+                    {[['expenses', '🧾 Expenses'], ['pods', '📄 PODs']].map(([k, l]) => (
+                        <button key={k} onClick={() => setActiveTab(k)} style={{ flex: 1, padding: '9px 0', borderRadius: 9, border: 'none', background: activeTab === k ? T.primary : 'transparent', color: activeTab === k ? '#fff' : T.textSec, fontWeight: 700, fontSize: 13, cursor: 'pointer', transition: 'all .15s' }}>
+                            {l}{k === 'pods' && tPods.length > 0 ? ` (${tPods.length})` : ''}
                         </button>
-                    </div>
-                )}
-
-                {/* ── POD thumbnail grid ── */}
-                <div style={{ flex: 1, overflowY: 'auto', padding: '4px 16px 32px' }}>
-                    {tPods.length === 0 && !showLabelInput ? (
-                        <div style={{ textAlign: 'center', padding: '40px 20px', color: T.textSec }}>
-                            <div style={{ fontSize: 56 }}>📄</div>
-                            <div style={{ fontSize: 16, fontWeight: 700, marginTop: 16, color: T.text }}>No PODs yet</div>
-                            <div style={{ fontSize: 13, marginTop: 6 }}>Tap "Add POD" to upload a proof of delivery photo</div>
-                            <div style={{ fontSize: 11, marginTop: 8, color: T.textSec, lineHeight: 1.5 }}>Accepts photos from your camera roll or take a new photo directly</div>
-                        </div>
-                    ) : tPods.map(pod => (
-                        <div key={pod.id} style={{ background: T.card, borderRadius: 14, marginBottom: 12, overflow: 'hidden', boxShadow: '0 2px 8px rgba(0,0,0,.08)' }}>
-                            {confirmPodId === pod.id ? (
-                                <div style={{ background: '#FEF2F2', padding: '14px 16px' }}>
-                                    <div style={{ fontSize: 13, fontWeight: 600, color: '#DC2626', marginBottom: 8 }}>🗑️ Delete "{pod.label}"?</div>
-                                    <div style={{ fontSize: 11, color: '#64748B', marginBottom: 10 }}>This cannot be undone.</div>
-                                    <div style={{ display: 'flex', gap: 8 }}>
-                                        <button onClick={() => delPod(pod.id)} style={{ flex: 1, background: '#DC2626', color: '#fff', border: 'none', borderRadius: 8, padding: '10px 0', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>Yes, Delete</button>
-                                        <button onClick={() => setConfirmPodId(null)} style={{ flex: 1, background: T.border, color: T.text, border: 'none', borderRadius: 8, padding: '10px 0', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
-                                    </div>
-                                </div>
-                            ) : (
-                                <>
-                                    {/* Thumbnail — tap to fullscreen */}
-                                    <div onClick={() => setViewPod(pod)} style={{ cursor: 'pointer', position: 'relative' }}>
-                                        <img src={pod.data} alt={pod.label} style={{ width: '100%', height: 160, objectFit: 'cover', display: 'block' }} />
-                                        <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, background: 'linear-gradient(transparent,rgba(0,0,0,.55))', padding: '20px 12px 8px' }}>
-                                            <div style={{ fontSize: 13, fontWeight: 700, color: '#fff' }}>{pod.label}</div>
-                                            <div style={{ fontSize: 11, color: 'rgba(255,255,255,.75)', marginTop: 2 }}>{pod.date}</div>
-                                        </div>
-                                        <div style={{ position: 'absolute', top: 8, right: 8, background: 'rgba(0,0,0,.4)', borderRadius: 6, padding: '3px 8px', fontSize: 10, color: '#fff', fontWeight: 600 }}>Tap to view</div>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '8px 12px', borderTop: `1px solid ${T.border}` }}>
-                                        <button onClick={() => setConfirmPodId(pod.id)} style={{ background: 'none', border: 'none', color: '#EF4444', fontSize: 13, fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}>🗑️ Delete</button>
-                                    </div>
-                                </>
-                            )}
-                        </div>
                     ))}
                 </div>
-            </>)}
 
+                {/* ══════════ EXPENSES TAB ══════════ */}
+                {activeTab === 'expenses' && (<>
+                    <div style={{ margin: '10px 16px 8px', background: '#FEF3C7', borderRadius: 12, padding: 12 }}>
+                        {fuelEconomy ? (
+                            <>
+                                <div style={{ fontSize: 11, fontWeight: 700, color: '#92400E', textTransform: 'uppercase', letterSpacing: .8, marginBottom: 8 }}>⛽ Fuel Economy</div>
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                    <div style={{ flex: 1, background: 'rgba(255,255,255,.6)', borderRadius: 8, padding: '8px 10px', textAlign: 'center' }}><div style={{ fontSize: 18, fontWeight: 800, color: '#D97706' }}>{fuelEconomy.mpg}</div><div style={{ fontSize: 10, color: '#92400E', fontWeight: 600, marginTop: 1 }}>MPG</div></div>
+                                    <div style={{ flex: 1, background: 'rgba(255,255,255,.6)', borderRadius: 8, padding: '8px 10px', textAlign: 'center' }}><div style={{ fontSize: 18, fontWeight: 800, color: '#D97706' }}>{fuelEconomy.l100}</div><div style={{ fontSize: 10, color: '#92400E', fontWeight: 600, marginTop: 1 }}>L/100km</div></div>
+                                    <div style={{ flex: 1, background: 'rgba(255,255,255,.6)', borderRadius: 8, padding: '8px 10px', textAlign: 'center' }}><div style={{ fontSize: 18, fontWeight: 800, color: '#D97706' }}>{fuelEconomy.kpl}</div><div style={{ fontSize: 10, color: '#92400E', fontWeight: 600, marginTop: 1 }}>km/L</div></div>
+                                </div>
+                                <div style={{ marginTop: 6, fontSize: 10, color: '#92400E', textAlign: 'center' }}>{fuelEconomy.totalLiters} L ({fuelEconomy.totalGallons} gal) over {d.distance} mi</div>
+                            </>
+                        ) : (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                <span style={{ fontSize: 20 }}>⛽</span>
+                                <div><div style={{ fontSize: 12, fontWeight: 700, color: '#D97706' }}>Fuel Economy</div><div style={{ fontSize: 11, color: '#92400E' }}>Add a Fuel expense with quantity to calculate</div></div>
+                            </div>
+                        )}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 16px 8px' }}>
+                        <div style={{ fontSize: 16, fontWeight: 700, color: T.text }}>Expenses</div>
+                        <button onClick={() => { setEditE(null); setShow(true); }} style={{ display: 'flex', alignItems: 'center', gap: 4, background: T.primary, color: '#fff', border: 'none', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>+ Add</button>
+                    </div>
+                    <div style={{ padding: '0 16px 24px' }}>
+                        {tExp.length === 0 ? (<div style={{ textAlign: 'center', padding: 32, color: T.textSec }}><div style={{ fontSize: 40 }}>🧾</div><div style={{ fontSize: 15, marginTop: 12 }}>No expenses recorded yet</div></div>) : tExp.map(exp => {
+                            const col = EXPENSE_COLORS[exp.expense_type] || '#6B7280';
+                            return (
+                                <div key={exp.id} style={{ background: T.card, borderRadius: 12, marginBottom: 10, overflow: 'hidden', boxShadow: '0 1px 4px rgba(0,0,0,.05)' }}>
+                                    {confirmExpId === exp.id ? (
+                                        <div style={{ background: '#FEF2F2', padding: '12px 14px' }}>
+                                            <div style={{ fontSize: 13, fontWeight: 600, color: '#DC2626', marginBottom: 8 }}>🗑️ Delete this expense?</div>
+                                            <div style={{ display: 'flex', gap: 8 }}><button onClick={() => delE(exp.id)} style={{ flex: 1, background: '#DC2626', color: '#fff', border: 'none', borderRadius: 7, padding: '8px 0', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>Yes, Delete</button><button onClick={() => setConfirmExpId(null)} style={{ flex: 1, background: T.border, color: T.text, border: 'none', borderRadius: 7, padding: '8px 0', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>Cancel</button></div>
+                                        </div>
+                                    ) : (
+                                        <div style={{ display: 'flex', alignItems: 'center', padding: 14 }}>
+                                            <div style={{ width: 42, height: 42, borderRadius: 21, background: col + '22', display: 'flex', alignItems: 'center', justifyContent: 'center', marginRight: 12, fontSize: 20, flexShrink: 0 }}>{EXPENSE_ICONS[exp.expense_type] || '🧾'}</div>
+                                            <div style={{ flex: 1, minWidth: 0 }}>
+                                                <div style={{ fontSize: 14, fontWeight: 600, color: T.text }}>{exp.expense_type || 'Other'}</div>
+                                                {exp.description ? <div style={{ fontSize: 12, color: T.textSec, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{exp.description}</div> : null}
+                                                <div style={{ display: 'flex', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
+                                                    <span style={{ fontSize: 11, color: T.textSec }}>{exp.expense_date || 'No date'}</span>
+                                                    {exp.quantity ? <span style={{ fontSize: 11, color: T.textSec }}>| {exp.quantity} {exp.unit_type || 'gal'}</span> : null}
+                                                    {exp.pump_city ? <span style={{ fontSize: 11, color: T.textSec }}>| {exp.pump_city}</span> : null}
+                                                    {exp.toll_name ? <span style={{ fontSize: 11, color: T.textSec }}>| {exp.toll_name}</span> : null}
+                                                </div>
+                                            </div>
+                                            <div style={{ fontSize: 16, fontWeight: 700, color: col, marginRight: 8 }}>${(parseFloat(exp.amount) || 0).toFixed(2)}</div>
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                                <button onClick={() => { setEditE(exp); setShow(true); }} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 4, color: T.accent }}>✏️</button>
+                                                <button onClick={() => setConfirmExpId(exp.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 4, color: '#EF4444' }}>🗑️</button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                    <AddExpenseModal visible={show} onClose={() => { setShow(false); setEditE(null); }} onSave={saveE} tripId={tripId} editExpense={editE} T={T} />
+                </>)}
+
+                {/* ══════════ PODs TAB ══════════ */}
+                {activeTab === 'pods' && (<>
+                    {/* Hidden file input — accept images, allow camera on mobile */}
+                    <input ref={fileRef} type="file" accept="image/*" capture="environment"
+                        style={{ display: 'none' }} onChange={handleFileChange} />
+
+                    {/* ── Label + preview before saving ── */}
+                    {showLabelInput && pendingFile && (
+                        <div style={{ margin: '12px 16px', background: T.card, borderRadius: 16, padding: 16, boxShadow: '0 2px 8px rgba(0,0,0,.1)', border: `2px solid ${T.primary}` }}>
+                            <div style={{ fontSize: 13, fontWeight: 700, color: T.primary, marginBottom: 10 }}>📄 New POD — Add Label</div>
+                            <img src={pendingFile.data} alt="preview" style={{ width: '100%', maxHeight: 180, objectFit: 'cover', borderRadius: 10, marginBottom: 10 }} />
+                            <input value={podLabel} onChange={e => setPodLabel(e.target.value)}
+                                placeholder="Label (e.g. Delivery Receipt, Bill of Lading…)"
+                                style={{ border: `1px solid ${T.border}`, borderRadius: 8, padding: '10px 12px', fontSize: 14, color: T.text, background: T.bg, width: '100%', boxSizing: 'border-box', outline: 'none', marginBottom: 10 }} />
+                            <div style={{ display: 'flex', gap: 8 }}>
+                                <button onClick={savePod} style={{ flex: 1, background: T.primary, color: '#fff', border: 'none', borderRadius: 10, padding: '11px 0', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>💾 Save POD</button>
+                                <button onClick={cancelPod} style={{ flex: 1, background: T.border, color: T.text, border: 'none', borderRadius: 10, padding: '11px 0', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* ── Upload button ── */}
+                    {!showLabelInput && (
+                        <div style={{ padding: '12px 16px 8px', display: 'flex', gap: 8 }}>
+                            <button onClick={() => fileRef.current?.click()}
+                                style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, background: T.primary, color: '#fff', border: 'none', borderRadius: 12, padding: '12px 0', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>
+                                {uploading ? '⏳ Loading…' : '📷 Add POD'}
+                            </button>
+                        </div>
+                    )}
+
+                    {/* ── POD thumbnail grid ── */}
+                    <div style={{ padding: '4px 16px 32px' }}>
+                        {tPods.length === 0 && !showLabelInput ? (
+                            <div style={{ textAlign: 'center', padding: '40px 20px', color: T.textSec }}>
+                                <div style={{ fontSize: 56 }}>📄</div>
+                                <div style={{ fontSize: 16, fontWeight: 700, marginTop: 16, color: T.text }}>No PODs yet</div>
+                                <div style={{ fontSize: 13, marginTop: 6 }}>Tap "Add POD" to upload a proof of delivery photo</div>
+                                <div style={{ fontSize: 11, marginTop: 8, color: T.textSec, lineHeight: 1.5 }}>Accepts photos from your camera roll or take a new photo directly</div>
+                            </div>
+                        ) : tPods.map(pod => (
+                            <div key={pod.id} style={{ background: T.card, borderRadius: 14, marginBottom: 12, overflow: 'hidden', boxShadow: '0 2px 8px rgba(0,0,0,.08)' }}>
+                                {confirmPodId === pod.id ? (
+                                    <div style={{ background: '#FEF2F2', padding: '14px 16px' }}>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: '#DC2626', marginBottom: 8 }}>🗑️ Delete "{pod.label}"?</div>
+                                        <div style={{ fontSize: 11, color: '#64748B', marginBottom: 10 }}>This cannot be undone.</div>
+                                        <div style={{ display: 'flex', gap: 8 }}>
+                                            <button onClick={() => delPod(pod.id)} style={{ flex: 1, background: '#DC2626', color: '#fff', border: 'none', borderRadius: 8, padding: '10px 0', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>Yes, Delete</button>
+                                            <button onClick={() => setConfirmPodId(null)} style={{ flex: 1, background: T.border, color: T.text, border: 'none', borderRadius: 8, padding: '10px 0', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <>
+                                        {/* Thumbnail — tap to fullscreen */}
+                                        <div onClick={() => setViewPod(pod)} style={{ cursor: 'pointer', position: 'relative' }}>
+                                            <img src={pod.data} alt={pod.label} style={{ width: '100%', height: 160, objectFit: 'cover', display: 'block' }} />
+                                            <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, background: 'linear-gradient(transparent,rgba(0,0,0,.55))', padding: '20px 12px 8px' }}>
+                                                <div style={{ fontSize: 13, fontWeight: 700, color: '#fff' }}>{pod.label}</div>
+                                                <div style={{ fontSize: 11, color: 'rgba(255,255,255,.75)', marginTop: 2 }}>{pod.date}</div>
+                                            </div>
+                                            <div style={{ position: 'absolute', top: 8, right: 8, background: 'rgba(0,0,0,.4)', borderRadius: 6, padding: '3px 8px', fontSize: 10, color: '#fff', fontWeight: 600 }}>Tap to view</div>
+                                        </div>
+                                        <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '8px 12px', borderTop: `1px solid ${T.border}` }}>
+                                            <button onClick={() => setConfirmPodId(pod.id)} style={{ background: 'none', border: 'none', color: '#EF4444', fontSize: 13, fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}>🗑️ Delete</button>
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </>)}
+
+            </div>
+            {/* end scrollable body */}
         </div>
     );
 }
@@ -3344,6 +3403,49 @@ function Reports({ trips, expenses }) {
 // ═══════════════════════════ SETTINGS ════════════════════════════
 function Settings({ vc, setVc, navigate }) {
     const { T, dark, toggle, useKm, toggleUnits, useLiters, toggleFuelUnits } = useT();
+    const fileInputRef = useRef(null);
+    const [importMsg, setImportMsg] = useState(null);
+    const DATA_KEYS = ['tl_trips', 'tl_expenses', 'tl_vehicles', 'tl_trailers', 'tl_pods', 'tl_vc', 'tl_custom_cities', 'tl_companies', 'tl_dark', 'tl_useKm', 'tl_useLiters'];
+    function exportData() {
+        const backup = { _app: 'TripLog', _exported_at: new Date().toISOString(), _version: 1, data: {} };
+        DATA_KEYS.forEach(k => {
+            const raw = localStorage.getItem(k);
+            if (raw !== null) { try { backup.data[k] = JSON.parse(raw); } catch (e) { backup.data[k] = raw; } }
+        });
+        const json = JSON.stringify(backup, null, 2);
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const stamp = new Date().toISOString().slice(0, 10);
+        a.href = url; a.download = `TripLog-backup-${stamp}.json`;
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }
+    function triggerImport() { fileInputRef.current && fileInputRef.current.click(); }
+    function onFileSelected(e) {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            try {
+                const parsed = JSON.parse(ev.target.result);
+                const data = parsed && parsed.data ? parsed.data : parsed; // support raw dump too
+                if (!data || typeof data !== 'object') throw new Error('Invalid file format');
+                const foundKeys = DATA_KEYS.filter(k => data[k] !== undefined);
+                if (foundKeys.length === 0) throw new Error('No recognizable TripLog data found in this file');
+                if (!window.confirm(`This will REPLACE your current data with the backup from this file (${foundKeys.length} data sections found). This cannot be undone. Continue?`)) {
+                    e.target.value = ''; return;
+                }
+                foundKeys.forEach(k => { localStorage.setItem(k, JSON.stringify(data[k])); });
+                setImportMsg({ ok: true, text: `Restored ${foundKeys.length} data sections. Reloading app...` });
+                setTimeout(() => window.location.reload(), 1200);
+            } catch (err) {
+                setImportMsg({ ok: false, text: 'Import failed: ' + err.message });
+            }
+            e.target.value = '';
+        };
+        reader.readAsText(file);
+    }
     function Row({ em, bg, label, sub, onPr, right }) {
         return (<div onClick={onPr} style={{ display: 'flex', alignItems: 'center', padding: '16px 20px', borderBottom: `1px solid ${T.border}`, cursor: onPr ? 'pointer' : 'default', background: T.card }}><div style={{ width: 36, height: 36, borderRadius: 10, background: (bg || T.primary) + '22', display: 'flex', alignItems: 'center', justifyContent: 'center', marginRight: 14, fontSize: 18 }}>{em}</div><div style={{ flex: 1 }}><div style={{ fontSize: 15, fontWeight: 500, color: T.text }}>{label}</div>{sub && <div style={{ fontSize: 12, color: T.textSec, marginTop: 2 }}>{sub}</div>}</div>{right || <span style={{ color: T.textSec, fontSize: 18 }}>›</span>}</div>);
     }
@@ -3366,6 +3468,20 @@ function Settings({ vc, setVc, navigate }) {
                 <Row em="🔔" bg="#F59E0B" label="Notifications" sub="Manage alerts and reminders" />
                 <Row em="📏" bg="#0891B2" label="Distance Units" sub={useKm ? 'Kilometers (km)' : 'Miles (mi)'} onPr={toggleUnits} right={<Tog on={useKm} fn={toggleUnits} />} />
                 <Row em="⛽" bg="#059669" label="Fuel Units" sub={useLiters ? 'Litres — shows L/100km as primary' : 'Gallons — shows MPG as primary'} onPr={toggleFuelUnits} right={<Tog on={useLiters} fn={toggleFuelUnits} />} />
+            </div>
+            {sec('Data Backup')}
+            <div style={{ margin: '0 16px 8px', borderRadius: 16, overflow: 'hidden', boxShadow: '0 1px 6px rgba(0,0,0,.05)' }}>
+                <Row em="⬇️" bg="#059669" label="Export Backup" sub="Save all trips, expenses, companies, fleet as a JSON file" onPr={exportData} />
+                <Row em="⬆️" bg="#DC2626" label="Restore from Backup" sub="Replace current data with a backup file" onPr={triggerImport} />
+            </div>
+            <input ref={fileInputRef} type="file" accept="application/json,.json" style={{ display: 'none' }} onChange={onFileSelected} />
+            {importMsg && (
+                <div style={{ margin: '0 16px 20px', padding: '10px 14px', borderRadius: 10, background: importMsg.ok ? '#DCFCE7' : '#FEF2F2', border: `1px solid ${importMsg.ok ? '#86EFAC' : '#FECACA'}`, color: importMsg.ok ? '#166534' : '#991B1B', fontSize: 13, fontWeight: 600 }}>
+                    {importMsg.text}
+                </div>
+            )}
+            <div style={{ margin: '0 16px 20px', fontSize: 12, color: T.textSec, lineHeight: 1.5 }}>
+                💡 Your data lives only on this device's browser storage. Export a backup regularly — especially before clearing Safari data, updating iOS, or switching phones.
             </div>
             {sec('App Info')}
             <div style={{ margin: '0 16px 20px', borderRadius: 16, overflow: 'hidden', boxShadow: '0 1px 6px rgba(0,0,0,.05)' }}>
