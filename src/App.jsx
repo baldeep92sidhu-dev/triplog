@@ -3194,10 +3194,10 @@ function TripDetail({ tripId, trips, expenses, setExpenses, pods, setPods, goBac
                     </div>
                 )}
                 {/* ── Summary bar ── */}
-                <div style={{ display: 'flex', margin: '12px 16px 0', gap: 8 }}>
-                    <div style={{ flex: 1, background: '#EFF6FF', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: T.primary }}>{tExp.length}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>Expenses</div></div>
-                    <div style={{ flex: 1, background: '#FEF2F2', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: '#DC2626' }}>${total.toFixed(0)}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>Trip Cost</div></div>
-                    <div style={{ flex: 1, background: '#F0FDF4', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: '#059669' }}>{tPods.length}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>PODs</div></div>
+                <div style={{ display: 'flex', margin: '12px 16px 0', gap: 8, flexWrap: 'wrap' }}>
+                    <div style={{ flex: 1, minWidth: 70, background: '#EFF6FF', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: T.primary }}>{tExp.length}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>Expenses</div></div>
+                    <div style={{ flex: 1, minWidth: 70, background: '#FEF2F2', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: '#DC2626' }}>${total.toFixed(0)}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>Trip Cost</div></div>
+                    <div style={{ flex: 1, minWidth: 70, background: '#F0FDF4', borderRadius: 12, padding: '10px 14px', textAlign: 'center' }}><div style={{ fontSize: 20, fontWeight: 800, color: '#059669' }}>{tPods.length}</div><div style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>PODs</div></div>
                 </div>
 
                 {/* ── Tab switcher ── */}
@@ -3349,17 +3349,101 @@ function TripDetail({ tripId, trips, expenses, setExpenses, pods, setPods, goBac
 }
 
 // ═══════════════════════════ REPORTS ═════════════════════════════
-function Reports({ trips, expenses }) {
+function Reports({ trips, expenses, received, setReceived }) {
     const { T } = useT();
-    const byType = useMemo(() => { const m = {}; EXPENSE_TYPES.forEach(t => m[t] = 0); expenses.forEach(e => { m[e.expense_type || 'Other'] = (m[e.expense_type || 'Other'] || 0) + (parseFloat(e.amount) || 0); }); return m; }, [expenses]);
-    const total = useMemo(() => expenses.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0), [expenses]);
+    const [selMonth, setSelMonth] = useState('all'); // 'all' or 'YYYY-MM'
+    const [showRecvForm, setShowRecvForm] = useState(false);
+    const [recvAmt, setRecvAmt] = useState('');
+    const [recvDate, setRecvDate] = useState('');
+    const [confirmRecvId, setConfirmRecvId] = useState(null);
+
+    // All months that actually have expense data, newest first
+    const availableMonths = useMemo(() => {
+        const set = new Set();
+        expenses.forEach(e => { if (e.expense_date) set.add(e.expense_date.slice(0, 7)); });
+        return Array.from(set).sort((a, b) => b.localeCompare(a));
+    }, [expenses]);
+    function monthLabel(key) {
+        const [y, m] = key.split('-');
+        const names = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+        return `${names[parseInt(m, 10) - 1]} ${y}`;
+    }
+
+    // Expenses scoped to the selected month (or all-time if 'all')
+    const scopedExpenses = useMemo(() => {
+        if (selMonth === 'all') return expenses;
+        return expenses.filter(e => e.expense_date && e.expense_date.slice(0, 7) === selMonth);
+    }, [expenses, selMonth]);
+    const byType = useMemo(() => { const m = {}; EXPENSE_TYPES.forEach(t => m[t] = 0); scopedExpenses.forEach(e => { m[e.expense_type || 'Other'] = (m[e.expense_type || 'Other'] || 0) + (parseFloat(e.amount) || 0); }); return m; }, [scopedExpenses]);
+    const total = useMemo(() => scopedExpenses.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0), [scopedExpenses]);
     const tMi = useMemo(() => trips.reduce((s, t) => s + (parseFloat(t.distance) || 0), 0), [trips]);
     const cpm = tMi > 0 ? total / tMi : 0;
     const bySt = useMemo(() => { const m = { 'In Progress': 0, Completed: 0, Cancelled: 0 }; trips.forEach(t => m[t.status || 'In Progress']++); return m; }, [trips]);
+
+    // Received Money log — separate from everything, informational only
+    const totalReceived = useMemo(() => (received || []).reduce((s, r) => s + (parseFloat(r.amount) || 0), 0), [received]);
+    const sortedReceived = useMemo(() => [...(received || [])].sort((a, b) => (b.date || '').localeCompare(a.date || '')), [received]);
+    function addReceived() {
+        if (!recvAmt || !recvDate) { alert('Please fill Amount and Date.'); return; }
+        setReceived(rs => [...(rs || []), { id: Date.now(), amount: parseFloat(recvAmt) || 0, date: recvDate }]);
+        setRecvAmt(''); setRecvDate(''); setShowRecvForm(false);
+    }
+    function delReceived(id) { setReceived(rs => (rs || []).filter(r => r.id !== id)); setConfirmRecvId(null); }
+
     return (
         <div style={{ flex: 1, overflowY: 'auto', background: T.bg, paddingBottom: 24 }}>
             <div style={{ background: T.primary, padding: '20px 20px 28px' }}><div style={{ fontSize: 24, fontWeight: 800, color: '#fff' }}>Reports & Analytics</div><div style={{ fontSize: 13, color: 'rgba(255,255,255,.8)', marginTop: 4 }}>Financial summary of all trips</div></div>
+
+            {/* ── Received Money — separate log, date + amount, informational only ── */}
             <div style={{ margin: 16, background: T.card, borderRadius: 16, padding: 20, boxShadow: '0 2px 8px rgba(0,0,0,.07)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: showRecvForm ? 14 : 4 }}>
+                    <div>
+                        <div style={{ fontSize: 16, fontWeight: 700, color: T.text }}>💰 Received Money</div>
+                        <div style={{ fontSize: 11, color: T.textSec, marginTop: 2 }}>Reference log only — not used in any calculation</div>
+                    </div>
+                    <button onClick={() => setShowRecvForm(v => !v)} style={{ background: T.primary, color: '#fff', border: 'none', borderRadius: 10, padding: '8px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>{showRecvForm ? '✕ Cancel' : '+ Add'}</button>
+                </div>
+                {showRecvForm && (
+                    <div style={{ background: T.bg, borderRadius: 12, padding: 14, marginBottom: 14 }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, color: T.textSec, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>Amount ($)</div>
+                        <input value={recvAmt} onChange={e => setRecvAmt(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="0.00" style={{ width: '100%', boxSizing: 'border-box', border: `1px solid ${T.border}`, borderRadius: 8, padding: '10px 12px', fontSize: 14, color: T.text, background: T.card, outline: 'none', marginBottom: 10, fontFamily: 'inherit' }} />
+                        <div style={{ fontSize: 11, fontWeight: 700, color: T.textSec, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>Date</div>
+                        <input type="date" value={recvDate} onChange={e => setRecvDate(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', border: `1px solid ${T.border}`, borderRadius: 8, padding: '10px 12px', fontSize: 14, color: T.text, background: T.card, outline: 'none', marginBottom: 12, fontFamily: 'inherit' }} />
+                        <button onClick={addReceived} style={{ width: '100%', background: '#059669', color: '#fff', border: 'none', borderRadius: 10, padding: '11px 0', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>💾 Save</button>
+                    </div>
+                )}
+                {sortedReceived.length > 0 ? (
+                    <>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderTop: `1px solid ${T.border}`, marginBottom: 4 }}>
+                            <span style={{ fontSize: 13, fontWeight: 600, color: T.textSec }}>Total Received</span>
+                            <span style={{ fontSize: 18, fontWeight: 800, color: '#059669' }}>${totalReceived.toFixed(2)}</span>
+                        </div>
+                        {sortedReceived.map(r => (
+                            <div key={r.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 0', borderTop: `1px solid ${T.border}` }}>
+                                {confirmRecvId === r.id ? (
+                                    <div style={{ display: 'flex', gap: 8, width: '100%' }}>
+                                        <span style={{ flex: 1, fontSize: 12, color: '#DC2626', fontWeight: 600, alignSelf: 'center' }}>Delete this entry?</span>
+                                        <button onClick={() => delReceived(r.id)} style={{ background: '#DC2626', color: '#fff', border: 'none', borderRadius: 6, padding: '5px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>Yes</button>
+                                        <button onClick={() => setConfirmRecvId(null)} style={{ background: T.border, color: T.text, border: 'none', borderRadius: 6, padding: '5px 10px', fontSize: 12, cursor: 'pointer' }}>Cancel</button>
+                                    </div>
+                                ) : (
+                                    <>
+                                        <span style={{ fontSize: 13, color: T.text }}>{r.date}</span>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                            <span style={{ fontSize: 14, fontWeight: 700, color: '#059669' }}>${parseFloat(r.amount).toFixed(2)}</span>
+                                            <button onClick={() => setConfirmRecvId(r.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 14, color: '#EF4444' }}>🗑️</button>
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        ))}
+                    </>
+                ) : !showRecvForm ? (
+                    <div style={{ textAlign: 'center', padding: '16px 0 4px', color: T.textSec, fontSize: 13 }}>No entries yet — tap + Add to log received money.</div>
+                ) : null}
+            </div>
+
+            <div style={{ margin: '0 16px 16px', background: T.card, borderRadius: 16, padding: 20, boxShadow: '0 2px 8px rgba(0,0,0,.07)' }}>
                 <div style={{ fontSize: 16, fontWeight: 700, color: T.text, marginBottom: 16 }}>Key Metrics</div>
                 <div style={{ display: 'flex', justifyContent: 'space-around', textAlign: 'center' }}>
                     <div><div style={{ fontSize: 22, fontWeight: 800, color: T.primary }}>{trips.length}</div><div style={{ fontSize: 12, color: T.textSec, marginTop: 4 }}>Total Trips</div></div>
@@ -3370,7 +3454,17 @@ function Reports({ trips, expenses }) {
                 </div>
             </div>
             <div style={{ margin: '0 16px 16px', background: T.card, borderRadius: 16, padding: 20, boxShadow: '0 2px 8px rgba(0,0,0,.07)' }}>
-                <div style={{ fontSize: 16, fontWeight: 700, color: T.text, marginBottom: 16 }}>Expense Breakdown</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ fontSize: 16, fontWeight: 700, color: T.text }}>Expense Breakdown</div>
+                    <select value={selMonth} onChange={e => setSelMonth(e.target.value)}
+                        style={{ border: `1px solid ${T.border}`, borderRadius: 8, padding: '7px 10px', fontSize: 13, fontWeight: 600, color: T.text, background: T.bg, outline: 'none', fontFamily: 'inherit' }}>
+                        <option value="all">All Time</option>
+                        {availableMonths.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
+                    </select>
+                </div>
+                {selMonth !== 'all' && total === 0 && (
+                    <div style={{ textAlign: 'center', padding: '12px 0 20px', color: T.textSec, fontSize: 13 }}>No expenses recorded for {monthLabel(selMonth)}.</div>
+                )}
                 {EXPENSE_TYPES.map(type => {
                     const val = byType[type] || 0; const pct = total > 0 ? (val / total * 100) : 0; const col = EXPENSE_COLORS[type] || '#6B7280'; return (
                         <div key={type} style={{ marginBottom: 14 }}>
@@ -3405,7 +3499,7 @@ function Settings({ vc, setVc, navigate }) {
     const { T, dark, toggle, useKm, toggleUnits, useLiters, toggleFuelUnits } = useT();
     const fileInputRef = useRef(null);
     const [importMsg, setImportMsg] = useState(null);
-    const DATA_KEYS = ['tl_trips', 'tl_expenses', 'tl_vehicles', 'tl_trailers', 'tl_pods', 'tl_vc', 'tl_custom_cities', 'tl_companies', 'tl_dark', 'tl_useKm', 'tl_useLiters'];
+    const DATA_KEYS = ['tl_trips', 'tl_expenses', 'tl_vehicles', 'tl_trailers', 'tl_pods', 'tl_vc', 'tl_custom_cities', 'tl_companies', 'tl_received', 'tl_dark', 'tl_useKm', 'tl_useLiters'];
     function exportData() {
         const backup = { _app: 'TripLog', _exported_at: new Date().toISOString(), _version: 1, data: {} };
         DATA_KEYS.forEach(k => {
@@ -3528,6 +3622,7 @@ function AppInner() {
     const [trailers, setTrailers] = useLocalStorage('tl_trailers', []);
     const [pods, setPods] = useLocalStorage('tl_pods', []);
     const [vc, setVc] = useLocalStorage('tl_vc', { unit_number: '', vehicle_type: '', fuel_tank_capacity: '', driver_name: '' });
+    const [received, setReceived] = useLocalStorage('tl_received', []);
     const [stack, setStack] = useState(['Dashboard']);
     const [selId, setSelId] = useState(null);
     const [tripsFilter, setTripsFilter] = useState('All');
@@ -3578,7 +3673,7 @@ function AppInner() {
                     {cur === 'Dashboard' && <Dashboard trips={trips} expenses={expenses} navigate={nav} />}
                     {cur === 'Trips' && <Trips trips={trips} setTrips={setTrips} navigate={nav} vehicles={vehicles} initialFilter={tripsFilter} onSaveTrip={saveTrip} />}
                     {cur === 'Vehicles' && <Vehicles vehicles={vehicles} setVehicles={setVehicles} trailers={trailers} setTrailers={setTrailers} />}
-                    {cur === 'Reports' && <Reports trips={trips} expenses={expenses} />}
+                    {cur === 'Reports' && <Reports trips={trips} expenses={expenses} received={received} setReceived={setReceived} />}
                     {cur === 'Settings' && <Settings vc={vc} setVc={setVc} navigate={nav} />}
                     {cur === 'TripDetail' && <TripDetail tripId={selId} trips={trips} expenses={expenses} setExpenses={setExpenses} pods={pods} setPods={setPods} goBack={goBack} />}
                 </div>
