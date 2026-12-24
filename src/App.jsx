@@ -57,12 +57,32 @@ const INIT_EXPENSES = [];
 function curMonth() { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`; }
 function fmtC(v) { return '$' + v.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
 
-function calcTripRevenue(trip) {
+// ── Last-used USD→CAD rate — remembered for next time ──────────────
+function getLastUsdRate() {
+    try { const v = parseFloat(localStorage.getItem('tl_last_usd_rate')); if (v > 0) return v; } catch (e) { }
+    return 1.35;
+}
+function saveLastUsdRate(r) {
+    try { const v = parseFloat(r); if (v > 0) localStorage.setItem('tl_last_usd_rate', String(v)); } catch (e) { }
+}
+
+// Revenue in the trip's OWN currency (what the broker pays)
+function calcTripRevenueNative(trip) {
     const rate = parseFloat(trip.trip_rate) || 0;
     const dist = parseFloat(trip.distance) || 0;
     if (trip.rate_type === 'total') return rate;
     if (trip.rate_type === 'per_km') return rate * (dist * 1.60934);
     return rate * dist;
+}
+// Revenue converted to CAD — USD trips use the rate saved on that trip
+// (older USD trips saved before rates were stored fall back to the last rate used)
+function calcTripRevenue(trip) {
+    const native = calcTripRevenueNative(trip);
+    if (trip.currency === 'USD') {
+        const fx = parseFloat(trip.usd_rate) || getLastUsdRate();
+        return native * fx;
+    }
+    return native;
 }
 
 const ThemeCtx = createContext({ T: {}, dark: false, toggle: () => { }, useKm: false, toggleUnits: () => { }, useLiters: false, toggleFuelUnits: () => { } });
@@ -350,6 +370,44 @@ function saveCustomCity(name, province, lat, lon) {
     } catch (e) { }
 }
 
+// ── Learned postal memory — persisted in localStorage ──────────────
+// Built-in FSA table is only approximate (rural codes land on a distant city).
+// Whenever the user confirms an exact city for a postal code, remember it so
+// the SAME full code (or same FSA) resolves exactly next time.
+const _postalCache = { map: {} };
+(function loadPostalCache() {
+    try {
+        const raw = localStorage.getItem('tl_postal_map');
+        if (raw) { const p = JSON.parse(raw); if (p && typeof p === 'object' && !Array.isArray(p)) _postalCache.map = p; }
+    } catch (e) { }
+})();
+function normPostal(code) { return (code || '').replace(/\s+/g, '').toUpperCase(); }
+function learnPostal(code, name, province, lat, lon) {
+    try {
+        const clean = normPostal(code);
+        if (!name || !name.trim()) return;
+        if (!/^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(clean) && !/^\d{5}$/.test(clean)) return;
+        const la = parseFloat(lat), lo = parseFloat(lon);
+        if (!la || !lo) return;
+        _postalCache.map[clean] = { name: name.trim(), province: (province || '').toUpperCase(), lat: la, lon: lo };
+        // Also remember at FSA level (first 3 chars) as a better-than-built-in guess for neighbours
+        if (/^[A-Z]\d[A-Z]/.test(clean) && clean.length === 6) {
+            const fsa = clean.slice(0, 3);
+            if (!_postalCache.map[fsa] || _postalCache.map[fsa].learnedFrom === clean || !_postalCache.map[fsa].learnedFrom) {
+                _postalCache.map[fsa] = { name: name.trim(), province: (province || '').toUpperCase(), lat: la, lon: lo, learnedFrom: clean };
+            }
+        }
+        localStorage.setItem('tl_postal_map', JSON.stringify(_postalCache.map));
+    } catch (e) { }
+}
+// Split "Kaladar, ON" -> {name:'Kaladar',province:'ON'}
+function splitCityLabel(label) {
+    const q = (label || '').trim();
+    const i = q.lastIndexOf(',');
+    if (i > 0) return { name: q.slice(0, i).trim(), province: q.slice(i + 1).trim().toUpperCase().slice(0, 2) };
+    return { name: q, province: '' };
+}
+
 // ── Shared Company database — persisted in localStorage ────────────
 // One shared list used for BOTH shipper and receiver fields, since
 // backhauls often mean the same company appears as both.
@@ -367,6 +425,7 @@ const _companyCache = { list: [] };
 // role: 'origin' | 'destination' — tells us which city to attach.
 function saveCompany(name, address, city, postal, lat, lon) {
     if (!name || !name.trim()) return;
+    if (postal && city && lat != null && lon != null) { const cl = splitCityLabel(city); learnPostal(postal, cl.name, cl.province, lat, lon); }
     const nameKey = name.trim().toLowerCase();
     const existingIdx = _companyCache.list.findIndex(function (c) { return c.name.toLowerCase() === nameKey; });
     const prev = existingIdx >= 0 ? _companyCache.list[existingIdx] : null;
@@ -1046,25 +1105,83 @@ async function lookupPostalCode(code) {
     if (!isCA && !isUS) throw new Error('invalid');
 
     if (isUS) {
+        // A ZIP the user already confirmed once wins
+        const learnedZip = _postalCache.map[clean];
+        if (learnedZip) return { name: learnedZip.name, province: learnedZip.province, lat: learnedZip.lat, lon: learnedZip.lon, precision: 'exact' };
         // Zippopotam works well for US ZIPs
         try {
             const res = await fetch('https://api.zippopotam.us/us/' + clean, { headers: { 'Accept': 'application/json' } });
             if (res.ok) {
                 const d = await res.json();
                 const p = d.places && d.places[0];
-                if (p) return { name: p['place name'], province: p['state abbreviation'], lat: parseFloat(p.latitude), lon: parseFloat(p.longitude) };
+                if (p) return { name: p['place name'], province: p['state abbreviation'], lat: parseFloat(p.latitude), lon: parseFloat(p.longitude), precision: 'exact' };
             }
         } catch (e) { }
         throw new Error('notfound');
     }
 
     if (isCA) {
-        // Look up FSA (first 3 chars) in built-in table — instant, no API, works offline
+        // 1) Exact full code the user already confirmed before → precise, no guessing
+        if (clean.length === 6 && _postalCache.map[clean]) {
+            const L = _postalCache.map[clean];
+            return { name: L.name, province: L.province, lat: L.lat, lon: L.lon, precision: 'exact' };
+        }
         const fsa = clean.slice(0, 3);
+        // 2) Built-in FSA table (approximate — FSA centre, may be a nearby bigger town in rural areas)
         const entry = CA_FSA[fsa];
-        if (entry) return { name: entry[0], province: entry[1], lat: entry[2], lon: entry[3] };
+        if (entry) return { name: entry[0], province: entry[1], lat: entry[2], lon: entry[3], precision: 'fsa' };
+        // 3) Neighbour FSA learned from a previously confirmed code
+        if (_postalCache.map[fsa]) {
+            const L = _postalCache.map[fsa];
+            return { name: L.name, province: L.province, lat: L.lat, lon: L.lon, precision: 'fsa' };
+        }
+        // 4) FSA not in table at all → use sibling FSAs sharing the same first 2 characters (same region)
+        const sibs = Object.keys(CA_FSA).filter(function (k) { return k.slice(0, 2) === fsa.slice(0, 2); });
+        if (sibs.length > 0) {
+            let la = 0, lo = 0;
+            sibs.forEach(function (k) { la += CA_FSA[k][2]; lo += CA_FSA[k][3]; });
+            const first = CA_FSA[sibs[0]];
+            return { name: first[0], province: first[1], lat: la / sibs.length, lon: lo / sibs.length, precision: 'region' };
+        }
         throw new Error('notfound');
     }
+}
+
+// Nearby city name suggestions for a Canadian postal code (same FSA first, then same region).
+// Shown as tap-chips so the user can pick the exact town instead of typing from scratch.
+function postalCitySuggestions(code) {
+    const clean = normPostal(code);
+    if (!/^[A-Z]\d[A-Z]/.test(clean)) return [];
+    const fsa = clean.slice(0, 3);
+    const out = []; const seen = {};
+    function add(name, prov, lat, lon, tag) {
+        const key = (name + '|' + prov).toLowerCase();
+        if (seen[key] || !name) return; seen[key] = 1;
+        out.push({ name: name, province: prov, lat: lat, lon: lon, tag: tag });
+    }
+    // Previously confirmed exact code / FSA
+    const L6 = clean.length === 6 ? _postalCache.map[clean] : null;
+    if (L6) add(L6.name, L6.province, L6.lat, L6.lon, 'saved');
+    const LF = _postalCache.map[fsa];
+    if (LF) add(LF.name, LF.province, LF.lat, LF.lon, 'saved');
+    // Built-in FSA
+    if (CA_FSA[fsa]) add(CA_FSA[fsa][0], CA_FSA[fsa][1], CA_FSA[fsa][2], CA_FSA[fsa][3], 'FSA');
+    // Neighbouring FSAs, same first 2 chars (e.g. K0H → K0H, K0G, K0J…)
+    Object.keys(CA_FSA).forEach(function (k) {
+        if (k !== fsa && k.slice(0, 2) === fsa.slice(0, 2) && out.length < 8) add(CA_FSA[k][0], CA_FSA[k][1], CA_FSA[k][2], CA_FSA[k][3], 'near');
+    });
+    // Nothing nearby by 2-char prefix → widen to the same first letter (same province/region)
+    if (out.length === 0) {
+        Object.keys(CA_FSA).forEach(function (k) {
+            if (k.slice(0, 1) === fsa.slice(0, 1) && out.length < 8) add(CA_FSA[k][0], CA_FSA[k][1], CA_FSA[k][2], CA_FSA[k][3], 'near');
+        });
+    }
+    // User's own saved custom cities in the same province
+    const prov = CA_FSA[fsa] ? CA_FSA[fsa][1] : '';
+    _cityCache.list.forEach(function (c) {
+        if (out.length < 10 && (!prov || (c[1] || '').toUpperCase() === prov) && c[2] && c[3]) add(c[0], c[1], c[2], c[3], 'mine');
+    });
+    return out;
 }
 
 // ── Manual save form — shown when city not found ──────────────────
@@ -1103,12 +1220,13 @@ function ManualSaveForm({ value, T, onSave }) {
             const result = await lookupPostalCode(code);
             // Always show confirm step — city name EMPTY so user must type it
             // Coordinates from FSA are useful even if city name isn't
-            setConfirm({ lat: result ? result.lat : 0, lon: result ? result.lon : 0, province: result ? result.province : '' });
-            setConfirmName(''); // never pre-fill — user types exact city
+            setConfirm({ lat: result ? result.lat : 0, lon: result ? result.lon : 0, province: result ? result.province : '', precision: result ? result.precision : '', code: clean, suggestions: isCA ? postalCitySuggestions(clean) : [] });
+            // Exact = this very code was confirmed before → safe to prefill. Otherwise leave empty so user types the true town.
+            setConfirmName(result && result.precision === 'exact' ? result.name : '');
             setConfirmProv(result ? result.province : (isCA ? '' : ''));
         } catch (e) {
             // Even if lookup fails, show confirm with empty fields
-            setConfirm({ lat: 0, lon: 0, province: '' });
+            setConfirm({ lat: 0, lon: 0, province: '', precision: '', code: clean, suggestions: isCA ? postalCitySuggestions(clean) : [] });
             setConfirmName('');
             setConfirmProv(isCA ? clean.slice(0, 1) === 'M' || clean.slice(0, 1) === 'L' || clean.slice(0, 1) === 'K' || clean.slice(0, 1) === 'N' ? 'ON' :
                 clean.slice(0, 1) === 'H' || clean.slice(0, 1) === 'G' || clean.slice(0, 1) === 'J' ? 'QC' :
@@ -1175,9 +1293,32 @@ function ManualSaveForm({ value, T, onSave }) {
                 {confirm && (
                     <div>
                         <div style={{ background: '#EFF6FF', border: '1px solid #93C5FD', borderRadius: 8, padding: '8px 10px', marginBottom: 10, fontSize: 11, color: '#1E40AF', lineHeight: 1.5 }}>
-                            ✅ Got coordinates from postal code. Now type the <b>exact city name</b> below:
+                            {confirm.precision === 'exact'
+                                ? <span>✅ This exact postal code was saved before — city filled in for you.</span>
+                                : confirm.precision === 'fsa'
+                                    ? <span>⚠️ Coordinates are only approximate (postal area <b>{(confirm.code || '').slice(0, 3)}</b>). Pick the right town below or type it — it will be <b>remembered for this postal code</b>.</span>
+                                    : confirm.precision === 'region'
+                                        ? <span>⚠️ This postal area isn't in the built-in list — coordinates are a regional estimate. Pick/type the exact town; it will be remembered.</span>
+                                        : <span>⚠️ Postal code not recognised. Type the exact town; it will be remembered for next time.</span>}
                         </div>
-                        {/* City name — always empty, user must type */}
+                        {confirm.suggestions && confirm.suggestions.length > 0 && (
+                            <div style={{ marginBottom: 8 }}>
+                                <div style={{ fontSize: 10, color: T.textSec, marginBottom: 4 }}>Tap a nearby town:</div>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                                    {confirm.suggestions.map(function (sg, i) {
+                                        return (
+                                            <button key={i}
+                                                onMouseDown={function (e) { e.preventDefault(); setConfirmName(sg.name); setConfirmProv(sg.province); setConfirm(function (p) { return { ...p, lat: sg.lat, lon: sg.lon }; }); }}
+                                                onTouchEnd={function (e) { e.preventDefault(); setConfirmName(sg.name); setConfirmProv(sg.province); setConfirm(function (p) { return { ...p, lat: sg.lat, lon: sg.lon }; }); }}
+                                                style={{ background: confirmName === sg.name ? T.primary : T.bg, color: confirmName === sg.name ? '#fff' : T.text, border: '1px solid ' + (sg.tag === 'saved' ? '#059669' : T.border), borderRadius: 14, padding: '5px 10px', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
+                                                {sg.tag === 'saved' ? '⭐ ' : ''}{sg.name}, {sg.province}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
+                        {/* City name — editable; empty unless this exact code was saved before */}
                         <div style={{ fontSize: 10, color: T.textSec, marginBottom: 3 }}>City Name <span style={{ color: '#EF4444' }}>*</span></div>
                         <input value={confirmName} onChange={function (e) { setConfirmName(e.target.value); }}
                             placeholder="Type exact city name e.g. Kaladar"
@@ -1200,8 +1341,8 @@ function ManualSaveForm({ value, T, onSave }) {
                             </div>
                         </div>
                         <div style={{ display: 'flex', gap: 6 }}>
-                            <button onMouseDown={function (e) { e.preventDefault(); if (!confirmName.trim()) return; onSave(confirmName.trim(), confirmProv, String(confirm.lat || 0), String(confirm.lon || 0)); }}
-                                onTouchEnd={function (e) { e.preventDefault(); if (!confirmName.trim()) return; onSave(confirmName.trim(), confirmProv, String(confirm.lat || 0), String(confirm.lon || 0)); }}
+                            <button onMouseDown={function (e) { e.preventDefault(); if (!confirmName.trim()) return; learnPostal(confirm.code || postal, confirmName.trim(), confirmProv, confirm.lat, confirm.lon); onSave(confirmName.trim(), confirmProv, String(confirm.lat || 0), String(confirm.lon || 0)); }}
+                                onTouchEnd={function (e) { e.preventDefault(); if (!confirmName.trim()) return; learnPostal(confirm.code || postal, confirmName.trim(), confirmProv, confirm.lat, confirm.lon); onSave(confirmName.trim(), confirmProv, String(confirm.lat || 0), String(confirm.lon || 0)); }}
                                 style={{ flex: 2, background: confirmName.trim() ? T.primary : '#94A3B8', color: '#fff', border: 'none', borderRadius: 8, padding: '11px 0', fontSize: 14, fontWeight: 700, cursor: confirmName.trim() ? 'pointer' : 'default', fontFamily: 'inherit' }}>
                                 💾 {confirmName.trim() ? 'Save ' + confirmName.trim() : 'Enter city name first'}
                             </button>
@@ -1516,6 +1657,9 @@ function ContactAutoComplete({ type, value, onChange, onSelectCompany, T, placeh
             const result = await lookupPostalCode(code);
             if (result && result.lat && result.lon) {
                 onSelectCompany && onSelectCompany({ name: value, address: '', city: '', postalOnly: true, lat: result.lat, lon: result.lon, postalCityName: result.name, postalProvince: result.province });
+                if (result.precision === 'fsa' || result.precision === 'region') {
+                    setPostalError('≈ Approximate: ' + result.name + ' area. If the town is different, edit the city field — it will be remembered for this postal code.');
+                }
             } else {
                 setPostalError('Not found');
             }
@@ -2003,7 +2147,7 @@ function isCrossBorder(originLabel, destLabel) {
 }
 function AddTripModal({ visible, onClose, onSave, editTrip, T, vehicles, trips }) {
     const { useKm } = useT();
-    const blank = { trip_number: '', trailer_number: '', shipper_name: '', shipper_address: '', shipper_postal: '', receiver_name: '', receiver_address: '', receiver_postal: '', origin: '', destination: '', distance: '', pickup_date: '', delivery_date: '', notes: '', status: 'Scheduled', trip_rate: '', rate_type: 'per_mile', currency: 'CAD', vehicle_id: '', deadhead_name: '', deadhead_address: '', deadhead_postal: '', deadhead_from: '', deadhead_distance: '', deadhead2_name: '', deadhead2_address: '', deadhead2_postal: '', deadhead2_to: '', deadhead2_distance: '' };
+    const blank = { trip_number: '', trailer_number: '', shipper_name: '', shipper_address: '', shipper_postal: '', receiver_name: '', receiver_address: '', receiver_postal: '', origin: '', destination: '', distance: '', pickup_date: '', delivery_date: '', notes: '', status: 'Scheduled', trip_rate: '', rate_type: 'per_mile', currency: 'CAD', usd_rate: String(getLastUsdRate()), vehicle_id: '', deadhead_name: '', deadhead_address: '', deadhead_postal: '', deadhead_from: '', deadhead_distance: '', deadhead2_name: '', deadhead2_address: '', deadhead2_postal: '', deadhead2_to: '', deadhead2_distance: '' };
     const [f, setF] = useState(blank);
     const [oC, setOC] = useState(null);
     const [dC, setDC] = useState(null);
@@ -2030,7 +2174,7 @@ function AddTripModal({ visible, onClose, onSave, editTrip, T, vehicles, trips }
     useEffect(() => {
         if (!visible) return;
         if (editTrip) {
-            setF({ trip_number: editTrip.trip_number || '', trailer_number: editTrip.trailer_number || '', shipper_name: editTrip.shipper_name || '', shipper_address: editTrip.shipper_address || '', shipper_postal: editTrip.shipper_postal || '', receiver_name: editTrip.receiver_name || '', receiver_address: editTrip.receiver_address || '', receiver_postal: editTrip.receiver_postal || '', origin: editTrip.origin || '', destination: editTrip.destination || '', distance: String(editTrip.distance || ''), pickup_date: editTrip.pickup_date || editTrip.trip_date || '', delivery_date: editTrip.delivery_date || '', notes: editTrip.notes || '', status: editTrip.status || 'In Progress', trip_rate: String(editTrip.trip_rate || ''), rate_type: editTrip.rate_type || 'per_mile', currency: editTrip.currency || 'CAD', vehicle_id: editTrip.vehicle_id || '', deadhead_name: editTrip.deadhead_name || '', deadhead_address: editTrip.deadhead_address || '', deadhead_postal: editTrip.deadhead_postal || '', deadhead_from: editTrip.deadhead_from || '', deadhead_distance: String(editTrip.deadhead_distance || ''), deadhead2_name: editTrip.deadhead2_name || '', deadhead2_address: editTrip.deadhead2_address || '', deadhead2_postal: editTrip.deadhead2_postal || '', deadhead2_to: editTrip.deadhead2_to || '', deadhead2_distance: String(editTrip.deadhead2_distance || '') });
+            setF({ trip_number: editTrip.trip_number || '', trailer_number: editTrip.trailer_number || '', shipper_name: editTrip.shipper_name || '', shipper_address: editTrip.shipper_address || '', shipper_postal: editTrip.shipper_postal || '', receiver_name: editTrip.receiver_name || '', receiver_address: editTrip.receiver_address || '', receiver_postal: editTrip.receiver_postal || '', origin: editTrip.origin || '', destination: editTrip.destination || '', distance: String(editTrip.distance || ''), pickup_date: editTrip.pickup_date || editTrip.trip_date || '', delivery_date: editTrip.delivery_date || '', notes: editTrip.notes || '', status: editTrip.status || 'In Progress', trip_rate: String(editTrip.trip_rate || ''), rate_type: editTrip.rate_type || 'per_mile', currency: editTrip.currency || 'CAD', usd_rate: String(editTrip.usd_rate || getLastUsdRate()), vehicle_id: editTrip.vehicle_id || '', deadhead_name: editTrip.deadhead_name || '', deadhead_address: editTrip.deadhead_address || '', deadhead_postal: editTrip.deadhead_postal || '', deadhead_from: editTrip.deadhead_from || '', deadhead_distance: String(editTrip.deadhead_distance || ''), deadhead2_name: editTrip.deadhead2_name || '', deadhead2_address: editTrip.deadhead2_address || '', deadhead2_postal: editTrip.deadhead2_postal || '', deadhead2_to: editTrip.deadhead2_to || '', deadhead2_distance: String(editTrip.deadhead2_distance || '') });
             setOC(editTrip.origin_lat ? { lat: editTrip.origin_lat, lon: editTrip.origin_lon } : null);
             setDC(editTrip.dest_lat ? { lat: editTrip.dest_lat, lon: editTrip.dest_lon } : null);
             setDhC(editTrip.dh_lat ? { lat: editTrip.dh_lat, lon: editTrip.dh_lon } : null);
@@ -2107,7 +2251,8 @@ function AddTripModal({ visible, onClose, onSave, editTrip, T, vehicles, trips }
 
     const distNum = parseFloat(f.distance) || 0;
     const rateNum = parseFloat(f.trip_rate) || 0;
-    const earnings = f.rate_type === 'per_mile' ? (rateNum * distNum) : rateNum;
+    const earnings = f.rate_type === 'per_mile' ? (rateNum * distNum) : f.rate_type === 'per_km' ? (rateNum * distNum * 1.60934) : rateNum;
+    const fxRate = f.currency === 'USD' ? (parseFloat(f.usd_rate) || 0) : 1;
     const perMileEarned = f.rate_type === 'total' && distNum > 0 ? (rateNum / distNum).toFixed(3) : null;
 
     function gpsGet(field) {
@@ -2128,8 +2273,9 @@ function AddTripModal({ visible, onClose, onSave, editTrip, T, vehicles, trips }
         if (dupWarning) { alert(`Trip number "${f.trip_number}" already exists. Please use a unique number.`); return; }
         if (!f.origin || !f.destination || !f.pickup_date) { alert('Please fill Origin, Destination, and Pickup Date.'); return; }
         const selectedVehicle = vehicles.find(v => String(v.id) === String(f.vehicle_id));
+        if (f.currency === 'USD') saveLastUsdRate(f.usd_rate);
         onSave({
-            trip_number: f.trip_number.trim(), trailer_number: f.trailer_number.trim(), shipper_name: f.shipper_name.trim(), shipper_address: f.shipper_address.trim(), shipper_postal: f.shipper_postal.trim(), receiver_name: f.receiver_name.trim(), receiver_address: f.receiver_address.trim(), receiver_postal: f.receiver_postal.trim(), origin: f.origin, destination: f.destination, distance: parseFloat(f.distance) || 0, pickup_date: f.pickup_date, delivery_date: f.delivery_date, trip_date: f.pickup_date, notes: f.notes, status: f.status, trip_rate: parseFloat(f.trip_rate) || 0, rate_type: f.rate_type, currency: f.currency, vehicle_id: f.vehicle_id, vehicle_label: selectedVehicle ? `${selectedVehicle.unit_number} — ${selectedVehicle.vehicle_type}` : '', origin_lat: oC?.lat || null, origin_lon: oC?.lon || null, dest_lat: dC?.lat || null, dest_lon: dC?.lon || null,
+            trip_number: f.trip_number.trim(), trailer_number: f.trailer_number.trim(), shipper_name: f.shipper_name.trim(), shipper_address: f.shipper_address.trim(), shipper_postal: f.shipper_postal.trim(), receiver_name: f.receiver_name.trim(), receiver_address: f.receiver_address.trim(), receiver_postal: f.receiver_postal.trim(), origin: f.origin, destination: f.destination, distance: parseFloat(f.distance) || 0, pickup_date: f.pickup_date, delivery_date: f.delivery_date, trip_date: f.pickup_date, notes: f.notes, status: f.status, trip_rate: parseFloat(f.trip_rate) || 0, rate_type: f.rate_type, currency: f.currency, usd_rate: f.currency === 'USD' ? (parseFloat(f.usd_rate) || getLastUsdRate()) : null, vehicle_id: f.vehicle_id, vehicle_label: selectedVehicle ? `${selectedVehicle.unit_number} — ${selectedVehicle.vehicle_type}` : '', origin_lat: oC?.lat || null, origin_lon: oC?.lon || null, dest_lat: dC?.lat || null, dest_lon: dC?.lon || null,
             deadhead_name: showDeadhead ? f.deadhead_name.trim() : '', deadhead_address: showDeadhead ? f.deadhead_address.trim() : '', deadhead_postal: showDeadhead ? f.deadhead_postal.trim() : '', deadhead_from: showDeadhead ? f.deadhead_from.trim() : '', deadhead_distance: showDeadhead ? (parseFloat(f.deadhead_distance) || 0) : 0, dh_lat: showDeadhead ? (dhC?.lat || null) : null, dh_lon: showDeadhead ? (dhC?.lon || null) : null,
             deadhead2_name: showDeadhead2 ? f.deadhead2_name.trim() : '', deadhead2_address: showDeadhead2 ? f.deadhead2_address.trim() : '', deadhead2_postal: showDeadhead2 ? f.deadhead2_postal.trim() : '', deadhead2_to: showDeadhead2 ? f.deadhead2_to.trim() : '', deadhead2_distance: showDeadhead2 ? (parseFloat(f.deadhead2_distance) || 0) : 0, dh2_lat: showDeadhead2 ? (dh2C?.lat || null) : null, dh2_lon: showDeadhead2 ? (dh2C?.lon || null) : null,
             border_crossing: selectedBorder ? selectedBorder.name : null
@@ -2495,7 +2641,7 @@ function AddTripModal({ visible, onClose, onSave, editTrip, T, vehicles, trips }
             <input value={f.trip_rate} onChange={e => s('trip_rate', e.target.value.replace(/[^0-9.]/g, ''))} placeholder="0.00" style={iSt(T)} />
             {rateNum > 0 && distNum > 0 && (
                 <div style={{ background: T.primary + '18', border: `1px solid ${T.primary}44`, borderRadius: 10, padding: '12px 14px', marginBottom: 14 }}>
-                    <div style={{ fontSize: 12, fontWeight: 700, color: T.primary, marginBottom: 6, textTransform: 'uppercase', letterSpacing: .5 }}>💰 Earnings Preview</div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: T.primary, marginBottom: 6, textTransform: 'uppercase', letterSpacing: .5 }}>💰 Earnings Preview{f.currency === 'USD' ? ' (USD)' : ''}</div>
                     {f.rate_type === 'per_mile' && <div style={{ fontSize: 14, color: T.text }}><span style={{ fontWeight: 600 }}>${rateNum}/mi</span> × <span style={{ fontWeight: 600 }}>{distNum.toFixed(1)} mi</span> = <span style={{ fontSize: 17, fontWeight: 800, color: T.primary }}>${earnings.toFixed(2)}</span></div>}
                     {f.rate_type === 'per_km' && <div style={{ fontSize: 14, color: T.text }}><span style={{ fontWeight: 600 }}>${rateNum}/km</span> × <span style={{ fontWeight: 600 }}>{(distNum * 1.60934).toFixed(1)} km</span> = <span style={{ fontSize: 17, fontWeight: 800, color: T.primary }}>${(rateNum * (distNum * 1.60934)).toFixed(2)}</span></div>}
                     {f.rate_type === 'total' && <div style={{ fontSize: 14, color: T.text }}>Total Pay: <span style={{ fontSize: 17, fontWeight: 800, color: T.primary }}>${rateNum.toFixed(2)}</span>{perMileEarned && <span style={{ fontSize: 12, color: T.textSec, marginLeft: 8 }}>(≈ ${perMileEarned}/mi)</span>}</div>}
@@ -2511,8 +2657,28 @@ function AddTripModal({ visible, onClose, onSave, editTrip, T, vehicles, trips }
             <Lbl c="Currency" T={T} />
             <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
                 <TB on={f.currency === 'CAD'} label="CAD $" onClick={() => s('currency', 'CAD')} T={T} />
-                <TB on={f.currency === 'USD'} label="USD $" onClick={() => s('currency', 'USD')} T={T} />
+                <TB on={f.currency === 'USD'} label="USD $" onClick={() => { s('currency', 'USD'); if (!parseFloat(f.usd_rate)) s('usd_rate', String(getLastUsdRate())); }} T={T} />
             </div>
+            {f.currency === 'USD' && (
+                <div style={{ background: '#ECFDF5', border: '1px solid #6EE7B7', borderRadius: 10, padding: '10px 12px', marginBottom: 14 }}>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: '#047857', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 6 }}>💱 USD → CAD Conversion</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 13, fontWeight: 700, color: T.text, whiteSpace: 'nowrap' }}>1 USD =</span>
+                        <input value={f.usd_rate} onChange={e => { let v = e.target.value.replace(/[^0-9.]/g, ''); const p = v.split('.'); if (p.length > 2) v = p[0] + '.' + p.slice(1).join(''); s('usd_rate', v); }} placeholder="1.35" inputMode="decimal"
+                            style={{ flex: 1, minWidth: 0, border: `1px solid ${T.border}`, borderRadius: 6, padding: '7px 9px', fontSize: 14, fontWeight: 700, color: T.text, background: T.card, outline: 'none', fontFamily: 'inherit' }} />
+                        <span style={{ fontSize: 13, fontWeight: 700, color: T.text }}>CAD</span>
+                    </div>
+                    {earnings > 0 && fxRate > 0 ? (
+                        <div style={{ marginTop: 8, fontSize: 13, color: T.text, lineHeight: 1.6 }}>
+                            US${earnings.toFixed(2)} × {fxRate} = <b style={{ fontSize: 16, color: '#047857' }}>CA${(earnings * fxRate).toFixed(2)}</b>
+                            <div style={{ fontSize: 11, color: T.textSec }}>This CAD amount is what counts as income in your totals.</div>
+                        </div>
+                    ) : (
+                        <div style={{ marginTop: 6, fontSize: 11, color: T.textSec }}>Enter the pay above to see the converted CAD income.</div>
+                    )}
+                    <div style={{ marginTop: 6, fontSize: 10, color: T.textSec }}>💾 This rate is saved and pre-filled next time. It's locked to this trip so past income doesn't change when rates move.</div>
+                </div>
+            )}
             <Lbl c="Notes" T={T} />
             <textarea value={f.notes} onChange={e => s('notes', e.target.value)} placeholder="Additional notes..." rows={3} style={{ ...iSt(T), resize: 'vertical', height: 80 }} />
             <button onClick={save} style={{ width: '100%', background: T.primary, color: '#fff', border: 'none', borderRadius: 12, padding: 16, fontSize: 16, fontWeight: 700, cursor: 'pointer', marginTop: 8 }}>{editTrip ? 'Update Trip' : 'Save Trip'}</button>
@@ -2522,14 +2688,19 @@ function AddTripModal({ visible, onClose, onSave, editTrip, T, vehicles, trips }
 
 // ═══════════════════════════ ADD EXPENSE MODAL ═══════════════════
 function AddExpenseModal({ visible, onClose, onSave, tripId, editExpense, T }) {
-    const blank = { expense_type: 'Fuel', amount: '', description: '', expense_date: '', quantity: '', pump_city: '', toll_name: '', unit_type: 'liters', currency: 'CAD', usd_rate: '1.35' };
+    const blank = { expense_type: 'Fuel', amount: '', description: '', expense_date: '', quantity: '', pump_city: '', toll_name: '', unit_type: 'liters', currency: 'CAD', usd_rate: String(getLastUsdRate()) };
     const [f, setF] = useState(blank);
     const [tollS, setTollS] = useState([]);
     const [showToll, setShowToll] = useState(false);
     useEffect(() => {
         if (!visible) return;
-        if (editExpense) { setF({ expense_type: editExpense.expense_type || 'Fuel', amount: String(editExpense.amount || ''), description: editExpense.description || '', expense_date: editExpense.expense_date || '', quantity: editExpense.quantity ? String(editExpense.quantity) : '', pump_city: editExpense.pump_city || '', toll_name: editExpense.toll_name || '', unit_type: editExpense.unit_type || 'liters', currency: editExpense.currency || 'CAD', usd_rate: '1.35' }); }
-        else setF(blank);
+        if (editExpense) {
+            // A saved USD expense stores the CAD-converted amount in `amount` and the original in `orig_amount`.
+            // Reload the ORIGINAL USD figure + its rate so saving again doesn't convert twice.
+            const wasUsd = editExpense.currency === 'USD' && editExpense.orig_amount;
+            setF({ expense_type: editExpense.expense_type || 'Fuel', amount: String(wasUsd ? editExpense.orig_amount : (editExpense.amount || '')), description: editExpense.description || '', expense_date: editExpense.expense_date || '', quantity: editExpense.quantity ? String(editExpense.quantity) : '', pump_city: editExpense.pump_city || '', toll_name: editExpense.toll_name || '', unit_type: editExpense.unit_type || 'liters', currency: wasUsd ? 'USD' : 'CAD', usd_rate: String(wasUsd && editExpense.usd_rate ? editExpense.usd_rate : getLastUsdRate()) });
+        }
+        else setF({ ...blank, usd_rate: String(getLastUsdRate()) });
         setShowToll(false);
     }, [visible, editExpense]);
     const s = (k, v) => setF(p => ({ ...p, [k]: v }));
@@ -2537,12 +2708,14 @@ function AddExpenseModal({ visible, onClose, onSave, tripId, editExpense, T }) {
     function save() {
         if (!f.amount || !f.expense_date) { alert('Please fill Amount and Date.'); return; }
         let amt = parseFloat(f.amount) || 0;
-        if (f.currency === 'USD') amt *= (parseFloat(f.usd_rate) || 1.35);
-        onSave({ trip_id: tripId, expense_type: f.expense_type, amount: amt, description: f.description, expense_date: f.expense_date, quantity: f.quantity ? parseFloat(f.quantity) : null, pump_city: f.pump_city, toll_name: f.toll_name, unit_type: f.unit_type, currency: f.currency });
+        const origAmt = amt;
+        const fx = parseFloat(f.usd_rate) || getLastUsdRate();
+        if (f.currency === 'USD') { amt *= fx; saveLastUsdRate(fx); }
+        onSave({ trip_id: tripId, expense_type: f.expense_type, amount: amt, description: f.description, expense_date: f.expense_date, quantity: f.quantity ? parseFloat(f.quantity) : null, pump_city: f.pump_city, toll_name: f.toll_name, unit_type: f.unit_type, currency: f.currency, orig_amount: f.currency === 'USD' ? origAmt : null, usd_rate: f.currency === 'USD' ? fx : null });
     }
     const isFD = f.expense_type === 'Fuel' || f.expense_type === 'DEF';
     const isToll = f.expense_type === 'Toll';
-    const cad = ((parseFloat(f.amount) || 0) * (parseFloat(f.usd_rate) || 1.35)).toFixed(2);
+    const cad = ((parseFloat(f.amount) || 0) * (parseFloat(f.usd_rate) || getLastUsdRate())).toFixed(2);
     return (
         <Sheet visible={visible} onClose={onClose} title={editExpense ? 'Edit Expense' : 'Add Expense'} T={T}>
             <Lbl c="Expense Type" T={T} />
@@ -2569,7 +2742,7 @@ function AddExpenseModal({ visible, onClose, onSave, tripId, editExpense, T }) {
                 </div>
             </>)}
             <Lbl c="Currency" T={T} />
-            <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}><TB on={f.currency === 'CAD'} label="CAD $" onClick={() => s('currency', 'CAD')} T={T} /><TB on={f.currency === 'USD'} label="USD $" onClick={() => s('currency', 'USD')} T={T} /></div>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}><TB on={f.currency === 'CAD'} label="CAD $" onClick={() => s('currency', 'CAD')} T={T} /><TB on={f.currency === 'USD'} label="USD $" onClick={() => { s('currency', 'USD'); if (!parseFloat(f.usd_rate)) s('usd_rate', String(getLastUsdRate())); }} T={T} /></div>
             {f.currency === 'USD' && (<div style={{ background: T.card, borderRadius: 8, padding: 10, marginBottom: 12, border: `1px solid ${T.border}` }}><div style={{ fontSize: 12, fontWeight: 600, color: T.textSec, marginBottom: 6 }}>USD to CAD Conversion</div><div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span style={{ fontSize: 14, fontWeight: 'bold', color: T.text }}>Rate: </span><input value={f.usd_rate} onChange={e => s('usd_rate', e.target.value.replace(/[^0-9.]/g, ''))} placeholder="1.35" style={{ flex: 1, border: `1px solid ${T.border}`, borderRadius: 6, padding: '6px 8px', fontSize: 13, color: T.text, background: T.bg, outline: 'none' }} /><span style={{ fontSize: 12, color: T.textSec, whiteSpace: 'nowrap' }}>(= ${cad} CAD)</span></div></div>)}
             <Lbl c={`Amount (${f.currency}$)`} T={T} />
             <input value={f.amount} onChange={e => { let v = e.target.value.replace(/[^0-9.]/g, ''); const p = v.split('.'); if (p.length > 2) v = p[0] + '.' + p.slice(1).join(''); s('amount', v); }} placeholder="0.00" style={iSt(T)} />
@@ -2983,6 +3156,7 @@ function Trips({ trips, setTrips, navigate, vehicles, initialFilter, onSaveTrip 
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }}>
                                             <span style={{ background: 'rgba(255,255,255,.25)', color: '#fff', fontSize: 11, fontWeight: 800, padding: '3px 10px', borderRadius: 10, marginLeft: 8, whiteSpace: 'nowrap', letterSpacing: .3 }}>{trip.status || 'Active'}</span>
                                             {((trip.deadhead_distance > 0) || (trip.deadhead2_distance > 0)) && <span style={{ background: 'rgba(0,0,0,.25)', color: '#fff', fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 8, whiteSpace: 'nowrap' }}>💨 +{((parseFloat(trip.deadhead_distance) || 0) + (parseFloat(trip.deadhead2_distance) || 0)).toFixed(0)}mi</span>}
+                                            {trip.currency === 'USD' && calcTripRevenueNative(trip) > 0 && <span style={{ background: 'rgba(0,0,0,.25)', color: '#fff', fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 8, whiteSpace: 'nowrap' }}>💱 US${calcTripRevenueNative(trip).toFixed(0)} → CA${calcTripRevenue(trip).toFixed(0)}</span>}
                                         </div>
                                     </div>
                                     <div style={{ padding: 14 }}>
@@ -3499,7 +3673,7 @@ function Settings({ vc, setVc, navigate }) {
     const { T, dark, toggle, useKm, toggleUnits, useLiters, toggleFuelUnits } = useT();
     const fileInputRef = useRef(null);
     const [importMsg, setImportMsg] = useState(null);
-    const DATA_KEYS = ['tl_trips', 'tl_expenses', 'tl_vehicles', 'tl_trailers', 'tl_pods', 'tl_vc', 'tl_custom_cities', 'tl_companies', 'tl_received', 'tl_dark', 'tl_useKm', 'tl_useLiters'];
+    const DATA_KEYS = ['tl_trips', 'tl_expenses', 'tl_vehicles', 'tl_trailers', 'tl_pods', 'tl_vc', 'tl_custom_cities', 'tl_companies', 'tl_received', 'tl_postal_map', 'tl_last_usd_rate', 'tl_dark', 'tl_useKm', 'tl_useLiters'];
     function exportData() {
         const backup = { _app: 'TripLog', _exported_at: new Date().toISOString(), _version: 1, data: {} };
         DATA_KEYS.forEach(k => {
